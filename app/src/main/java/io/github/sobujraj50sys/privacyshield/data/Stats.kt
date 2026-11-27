@@ -55,28 +55,30 @@ object Stats {
         rollDay()
     }
 
-    fun record(pkg: String, domain: String, blocked: Boolean, reason: String) = synchronized(lock) {
-        rollDay()
-        val d = daily.getOrPut(day) { IntArray(3) }
-        if (blocked) {
-            d[0]++
-            if (reason == "scam") d[2]++
-            hourly[Calendar.getInstance().get(Calendar.HOUR_OF_DAY)]++
-        } else d[1]++
-        val a = apps.getOrPut(pkg) { AppStats() }
-        if (blocked) {
-            a.blocked++
-            if (a.domains.size < 300 || domain in a.domains) a.domains[domain] = (a.domains[domain] ?: 0) + 1
-        } else a.allowed++
-        a.lastSeen = System.currentTimeMillis()
-        events.addFirst(Event(System.currentTimeMillis(), pkg, domain, blocked, reason))
-        while (events.size > MAX_EVENTS) {
-            // Drop the oldest *allowed* lookup first, so blocked ones stay visible longer.
-            val i = events.indexOfLast { !it.blocked }
-            if (i >= 0) events.removeAt(i) else events.removeLast()
+    fun record(pkg: String, domain: String, blocked: Boolean, reason: String) {
+        synchronized(lock) {
+            rollDay()
+            val d = daily.getOrPut(day) { IntArray(3) }
+            if (blocked) {
+                d[0]++
+                if (reason == "scam") d[2]++
+                hourly[Calendar.getInstance().get(Calendar.HOUR_OF_DAY)]++
+            } else d[1]++
+            val a = apps.getOrPut(pkg) { AppStats() }
+            if (blocked) {
+                a.blocked++
+                if (a.domains.size < 300 || domain in a.domains) a.domains[domain] = (a.domains[domain] ?: 0) + 1
+            } else a.allowed++
+            a.lastSeen = System.currentTimeMillis()
+            events.addFirst(Event(System.currentTimeMillis(), pkg, domain, blocked, reason))
+            while (events.size > MAX_EVENTS) {
+                // Drop the oldest *allowed* lookup first, so blocked ones stay visible longer.
+                val i = events.indexOfLast { !it.blocked }
+                if (i >= 0) events.removeAt(i) else events.removeLast()
+            }
+            dirty = true
+            version++
         }
-        dirty = true
-        version++
     }
 
     private fun rollDay() {
@@ -136,13 +138,17 @@ object Stats {
     /** Rough data saved: an average blocked ad/tracker call costs ~25 KB. */
     fun estimatedMbSaved(blocked: Int): Double = blocked * 25.0 / 1024.0
 
-    fun clear() = synchronized(lock) {
-        daily.clear(); hourly = IntArray(24); apps.clear(); events.clear()
-        appsSince = System.currentTimeMillis(); dirty = true; version++
-        saveLocked()
+    fun clear() {
+        synchronized(lock) {
+            daily.clear(); hourly = IntArray(24); apps.clear(); events.clear()
+            appsSince = System.currentTimeMillis(); dirty = true; version++
+            saveLocked()
+        }
     }
 
-    fun save() = synchronized(lock) { if (dirty) saveLocked() }
+    fun save() {
+        synchronized(lock) { if (dirty) saveLocked() }
+    }
 
     private fun saveLocked() {
         try {
@@ -174,36 +180,38 @@ object Stats {
         }
     }
 
-    private fun load() = synchronized(lock) {
-        try {
-            if (!file.exists()) { appsSince = System.currentTimeMillis(); return }
-            val o = JSONObject(file.readText())
-            day = o.optString("day")
-            appsSince = o.optLong("appsSince", System.currentTimeMillis())
-            o.optJSONArray("hourly")?.let { h -> for (i in 0 until minOf(24, h.length())) hourly[i] = h.optInt(i) }
-            o.optJSONObject("daily")?.let { d ->
-                d.keys().asSequence().sorted().forEach { k ->
-                    val arr = d.getJSONArray(k)
-                    daily[k] = IntArray(3) { i -> arr.optInt(i) }
-                }
-            }
-            o.optJSONObject("apps")?.let { a ->
-                a.keys().forEach { k ->
-                    val j = a.getJSONObject(k)
-                    apps[k] = AppStats().apply {
-                        blocked = j.optInt("b"); allowed = j.optInt("a"); lastSeen = j.optLong("t")
-                        j.optJSONObject("d")?.let { dd -> dd.keys().forEach { dk -> domains[dk] = dd.optInt(dk) } }
+    private fun load() {
+        synchronized(lock) {
+            try {
+                if (!file.exists()) { appsSince = System.currentTimeMillis(); return }
+                val o = JSONObject(file.readText())
+                day = o.optString("day")
+                appsSince = o.optLong("appsSince", System.currentTimeMillis())
+                o.optJSONArray("hourly")?.let { h -> for (i in 0 until minOf(24, h.length())) hourly[i] = h.optInt(i) }
+                o.optJSONObject("daily")?.let { d ->
+                    d.keys().asSequence().sorted().forEach { k ->
+                        val arr = d.getJSONArray(k)
+                        daily[k] = IntArray(3) { i -> arr.optInt(i) }
                     }
                 }
-            }
-            o.optJSONArray("events")?.let { e ->
-                for (i in 0 until e.length()) {
-                    val j = e.getJSONObject(i)
-                    events.addLast(Event(j.optLong("t"), j.optString("p"), j.optString("d"), j.optBoolean("b"), j.optString("r")))
+                o.optJSONObject("apps")?.let { a ->
+                    a.keys().forEach { k ->
+                        val j = a.getJSONObject(k)
+                        apps[k] = AppStats().apply {
+                            blocked = j.optInt("b"); allowed = j.optInt("a"); lastSeen = j.optLong("t")
+                            j.optJSONObject("d")?.let { dd -> dd.keys().forEach { dk -> domains[dk] = dd.optInt(dk) } }
+                        }
+                    }
                 }
+                o.optJSONArray("events")?.let { e ->
+                    for (i in 0 until e.length()) {
+                        val j = e.getJSONObject(i)
+                        events.addLast(Event(j.optLong("t"), j.optString("p"), j.optString("d"), j.optBoolean("b"), j.optString("r")))
+                    }
+                }
+            } catch (_: Exception) {
+                appsSince = System.currentTimeMillis()
             }
-        } catch (_: Exception) {
-            appsSince = System.currentTimeMillis()
         }
     }
 }
